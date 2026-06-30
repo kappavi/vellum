@@ -16,6 +16,7 @@ __pycache__/
 # ---- Xcode / SwiftUI app ----
 ## Build artifacts
 build/
+build_device/
 DerivedData/
 *.xcuserstate
 *.xcscmblueprint

@@ -24,7 +24,7 @@ struct PagedReader: View {
 
     @State private var pages: [PageItem] = []
     @State private var index = 0
-    @State private var forward = true
+    @State private var dragOffset: CGFloat = 0
     @State private var builtFor = BuildKey()
     @FocusState private var focused: Bool
 
@@ -42,36 +42,41 @@ struct PagedReader: View {
         GeometryReader { geo in
             let topPad = geo.safeAreaInsets.top + edgePad
             let botPad = geo.safeAreaInsets.bottom + edgePad
-            let inner = CGSize(width: max(geo.size.width - 2 * hPad, 1),
+            let w = geo.size.width
+            let inner = CGSize(width: max(w - 2 * hPad, 1),
                                height: max(geo.size.height - topPad - botPad, 1))
             ZStack {
                 theme.bg.ignoresSafeArea()
-                if pages.indices.contains(index) {
-                    pageView(pages[index], inner: inner, topPad: topPad)
-                        .id(index)
-                        // RTL flips the visual slide: advancing "forward" in a
-                        // right-to-left book brings the new page in from the LEFT.
-                        .transition(.asymmetric(
-                            insertion: .move(edge: (forward != rtl) ? .trailing : .leading),
-                            removal:   .move(edge: (forward != rtl) ? .leading : .trailing)))
+                // Three live pages — left neighbour · current · right neighbour — in a
+                // strip the finger drags horizontally (Kindle-style interactive turn).
+                HStack(spacing: 0) {
+                    slot(leftIdx,  inner: inner, topPad: topPad, width: w)
+                    slot(index,    inner: inner, topPad: topPad, width: w)
+                    slot(rightIdx, inner: inner, topPad: topPad, width: w)
                 }
+                .frame(width: w * 3)
+                .offset(x: -w + dragOffset)
+                .frame(width: w, alignment: .leading)   // constrain footprint to one screen…
+                .clipped()                               // …so neighbours stay off-screen
             }
             .contentShape(Rectangle())
-            .highPriorityGesture(
-                DragGesture(minimumDistance: 24)
-                    .onEnded { v in
-                        guard abs(v.translation.width) > 44 else { return }
-                        let swipeLeft = v.translation.width < 0       // left swipe → forward (LTR)
-                        advance((swipeLeft != rtl) ? 1 : -1)
+            .gesture(
+                DragGesture(minimumDistance: 8)
+                    .onChanged { v in
+                        var t = v.translation.width
+                        if t < 0 && rightIdx == nil { t *= 0.25 }   // resist past the last page
+                        if t > 0 && leftIdx == nil  { t *= 0.25 }   // resist past the first page
+                        dragOffset = t
                     }
+                    .onEnded { v in onDragEnded(v, width: w) }
             )
             .onTapGesture { withAnimation(.easeInOut(duration: 0.2)) { chromeVisible.toggle() } }
             .focusable()
             .focused($focused)
             .focusEffectDisabled()
-            .onKeyPress(.rightArrow) { advance(rtl ? -1 : 1); return .handled }
-            .onKeyPress(.leftArrow)  { advance(rtl ? 1 : -1); return .handled }
-            .onKeyPress(.space)      { advance(1); return .handled }
+            .onKeyPress(.rightArrow) { turn(toRight: true, width: w); return .handled }
+            .onKeyPress(.leftArrow)  { turn(toRight: false, width: w); return .handled }
+            .onKeyPress(.space)      { turn(toRight: !rtl, width: w); return .handled }
             .onAppear { rebuild(inner); focused = true }
             .onChange(of: geo.size) { _, _ in rebuild(inner) }
             .onChange(of: settings.fontSize) { _, _ in rebuild(inner) }
@@ -93,6 +98,22 @@ struct PagedReader: View {
                 }
             }
         }
+    }
+
+    // Neighbouring page indices in *visual* (left/right) terms; RTL swaps them.
+    private var leftIdx: Int?  { let i = rtl ? index + 1 : index - 1; return pages.indices.contains(i) ? i : nil }
+    private var rightIdx: Int? { let i = rtl ? index - 1 : index + 1; return pages.indices.contains(i) ? i : nil }
+
+    @ViewBuilder
+    private func slot(_ i: Int?, inner: CGSize, topPad: CGFloat, width: CGFloat) -> some View {
+        Group {
+            if let i, pages.indices.contains(i) {
+                pageView(pages[i], inner: inner, topPad: topPad)
+            } else {
+                Color.clear
+            }
+        }
+        .frame(width: width)
     }
 
     // MARK: Page rendering
@@ -123,17 +144,34 @@ struct PagedReader: View {
 
     // MARK: Navigation
 
-    private func advance(_ d: Int) {
-        let n = min(max(index + d, 0), max(pages.count - 1, 0))
-        guard n != index else { return }
-        forward = d > 0
-        withAnimation(.easeInOut(duration: 0.22)) { index = n }
+    /// Finger lifted: a flick or a past-threshold drag commits the turn; else snap back.
+    private func onDragEnded(_ v: DragGesture.Value, width w: CGFloat) {
+        let predicted = v.predictedEndTranslation.width   // includes flick velocity
+        let threshold = w * 0.22
+        if predicted <= -threshold, let r = rightIdx {            // dragged left → right page
+            slide(to: -w) { index = r; dragOffset = 0 }
+        } else if predicted >= threshold, let l = leftIdx {       // dragged right → left page
+            slide(to:  w) { index = l; dragOffset = 0 }
+        } else {
+            withAnimation(.interactiveSpring(response: 0.3, dampingFraction: 0.86)) { dragOffset = 0 }
+        }
     }
+
+    /// Keyboard / programmatic turn toward the right (or left) neighbour.
+    private func turn(toRight: Bool, width w: CGFloat) {
+        if toRight, let r = rightIdx { slide(to: -w) { index = r; dragOffset = 0 } }
+        else if !toRight, let l = leftIdx { slide(to: w) { index = l; dragOffset = 0 } }
+    }
+
+    /// Animate the strip to `dest`, then atomically swap in the new page at offset 0.
+    private func slide(to dest: CGFloat, then commit: @escaping () -> Void) {
+        withAnimation(.easeOut(duration: 0.26)) { dragOffset = dest } completion: { commit() }
+    }
+
     private func scrub(_ fraction: Double) {
         guard pages.count > 1 else { return }
-        let n = min(max(Int((fraction * Double(pages.count - 1)).rounded()), 0), pages.count - 1)
-        forward = n >= index
-        index = n
+        index = min(max(Int((fraction * Double(pages.count - 1)).rounded()), 0), pages.count - 1)
+        dragOffset = 0
     }
     private func savePosition() {
         guard pages.indices.contains(index) else { return }

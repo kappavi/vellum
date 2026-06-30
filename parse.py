@@ -1,4 +1,8 @@
 #!/usr/bin/env python3
+# /// script
+# requires-python = ">=3.9"
+# dependencies = ["pymupdf"]
+# ///
 """
 parse.py — Convert a light-novel PDF into a clean, reflowable JSON document
 (plus extracted illustration images) for the Vellum reader app.
@@ -33,6 +37,7 @@ COTE volume but exposed so other books can be adjusted without touching logic.
 import argparse
 import json
 import re
+import shutil
 import sys
 from pathlib import Path
 
@@ -206,13 +211,16 @@ def process_text_block(builder, classified):
     builder.add_paragraph(body_buf)
 
 
-def extract_image(doc, xref, images_dir, saved):
-    """Extract an image xref once; return (relpath, ext). Cached via `saved`."""
+def extract_image(doc, xref, images_dir, saved, book_id):
+    """Extract an image xref once; return (relpath, ext). Cached via `saved`.
+
+    Filenames are prefixed with the book id so they stay unique once the app
+    flattens every book's resources into one bundle (no cross-book collisions)."""
     if xref in saved:
         return saved[xref]
     info = doc.extract_image(xref)
     ext = info.get("ext", "png")
-    name = f"img_{xref}.{ext}"
+    name = f"{book_id}-img{xref}.{ext}"
     (images_dir / name).write_bytes(info["image"])
     rel = f"images/{name}"
     saved[xref] = (rel, ext)
@@ -242,7 +250,7 @@ def parse_pdf(pdf_path, out_dir, title=None):
                 process_text_block(builder, item[2])
             else:                          # image
                 _, _, xref, w, h = item
-                rel, _ = extract_image(doc, xref, images_dir, saved)
+                rel, _ = extract_image(doc, xref, images_dir, saved, book_id)
                 if first_image_rel is None:
                     first_image_rel = rel
                 builder.add_image(rel, w, h)
@@ -250,7 +258,8 @@ def parse_pdf(pdf_path, out_dir, title=None):
     # use the very first illustration (page 0) as the cover thumbnail
     builder.doc["cover"] = first_image_rel
 
-    out_json = book_dir / "book.json"
+    # Unique manifest name (per-book) so flattened app bundles don't collide.
+    out_json = book_dir / f"{book_id}.json"
     out_json.write_text(json.dumps(builder.doc, ensure_ascii=False, indent=1))
 
     # ---- summary ----
@@ -274,16 +283,49 @@ def parse_pdf(pdf_path, out_dir, title=None):
 
 
 def main(argv=None):
-    ap = argparse.ArgumentParser(description="Parse a light-novel PDF into reflowable JSON.")
-    ap.add_argument("pdf", help="path to the source PDF")
-    ap.add_argument("--out", default="parsed", help="output directory (default: parsed)")
-    ap.add_argument("--title", default=None, help="override book title")
+    base = Path(__file__).resolve().parent
+    ap = argparse.ArgumentParser(
+        description="Parse light-novel PDF(s) into reflowable JSON for the Vellum app. "
+                    "With no PDF argument, batch-processes every PDF in data/raw/.")
+    ap.add_argument("pdf", nargs="?", default=None,
+                    help="a single PDF to parse (omit to batch-process data/raw/)")
+    ap.add_argument("--out", default=str(base / "Vellum/Vellum/Resources"),
+                    help="output dir for parsed books (default: the app's Resources/)")
+    ap.add_argument("--raw", default=str(base / "data/raw"),
+                    help="folder of unparsed PDFs for batch mode (default: data/raw/)")
+    ap.add_argument("--archive", default=str(base / "data/parsed"),
+                    help="where processed PDFs are moved after parsing (default: data/parsed/)")
+    ap.add_argument("--title", default=None, help="override book title (single-PDF mode only)")
     args = ap.parse_args(argv)
+    out = Path(args.out)
 
-    if not Path(args.pdf).exists():
-        print(f"error: {args.pdf} not found", file=sys.stderr)
-        return 1
-    parse_pdf(args.pdf, Path(args.out), args.title)
+    # --- Single-PDF mode ---------------------------------------------------
+    if args.pdf:
+        if not Path(args.pdf).exists():
+            print(f"error: {args.pdf} not found", file=sys.stderr)
+            return 1
+        parse_pdf(args.pdf, out, args.title)
+        return 0
+
+    # --- Batch mode: parse everything in data/raw/, then archive each PDF ---
+    raw, archive = Path(args.raw), Path(args.archive)
+    if not raw.exists():
+        raw.mkdir(parents=True, exist_ok=True)
+        print(f"Created {raw}\nDrop PDFs there and re-run:  uv run parse.py")
+        return 0
+    pdfs = sorted(raw.glob("*.pdf"))
+    if not pdfs:
+        print(f"No PDFs in {raw} — nothing to do.\nDrop some there and re-run:  uv run parse.py")
+        return 0
+
+    archive.mkdir(parents=True, exist_ok=True)
+    print(f"Found {len(pdfs)} PDF(s) in {raw}\n")
+    for pdf in pdfs:
+        parse_pdf(pdf, out, None)                 # title derived from filename
+        shutil.move(str(pdf), str(archive / pdf.name))
+        print(f"  ↪ archived source → {archive / pdf.name}\n")
+    print(f"Done — {len(pdfs)} book(s) parsed into {out}.")
+    print("Rebuild + reinstall the app to read them.")
     return 0
 
 

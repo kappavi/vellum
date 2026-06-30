@@ -120,18 +120,19 @@ struct LibraryEntry: Identifiable, Hashable {
 // MARK: - Loading
 
 enum BookLoader {
-    /// Load every bundled book under Resources. For v1 we ship the one parsed COTE volume.
+    /// Load every bundled book. Each book ships a `<id>.json` manifest; we decode
+    /// every bundled JSON and keep the ones that are valid books.
     static func loadBundled() -> [Book] {
         guard let urls = Bundle.main.urls(forResourcesWithExtension: "json", subdirectory: nil)
         else { return [] }
         var books: [Book] = []
-        for url in urls where url.lastPathComponent == "book.json" {
+        for url in urls {
             if var book = try? load(url) {
                 book.resourceDir = url.deletingLastPathComponent().path
                 books.append(book)
             }
         }
-        return books
+        return books.sorted { $0.id < $1.id }
     }
 
     static func load(_ url: URL) throws -> Book {
