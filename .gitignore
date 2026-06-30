@@ -1,0 +1,58 @@
+# ---- macOS ----
+.DS_Store
+.AppleDouble
+.LSOverride
+Icon?
+
+# ---- Python (parser) ----
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+.ipynb_checkpoints/
+
+# ---- Xcode / SwiftUI app ----
+## Build artifacts
+build/
+DerivedData/
+*.xcuserstate
+*.xcscmblueprint
+*.moved-aside
+*.hmap
+*.ipa
+*.dSYM.zip
+*.dSYM
+
+## User-specific Xcode state (keep the .xcodeproj itself)
+xcuserdata/
+*.xcuserdatad/
+**/*.xcodeproj/project.xcworkspace/xcuserdata/
+**/*.xcodeproj/xcuserdata/
+
+## Swift Package Manager
+.swiftpm/
+.build/
+Packages/
+
+## CocoaPods / Carthage (if ever added)
+Pods/
+Carthage/Build/
+
+# ---- Node (if any tooling is added) ----
+node_modules/
+
+# ---- Copyrighted book content — DO NOT COMMIT ----
+# Source PDFs, parser output, and the app-bundled books are third-party IP
+# (the COTE light novels). Keep them local; never push them. The app code and
+# parse.py are ours and ARE committed. A fresh clone won't build until a book is
+# placed in Vellum/Vellum/Resources/ (or run parse.py on a public-domain title).
+/data/
+/parsed/
+/Vellum/Vellum/Resources/
+
+# ---- Misc ----
+*.log
+.env
+.env.local
