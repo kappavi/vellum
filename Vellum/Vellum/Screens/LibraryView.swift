@@ -5,7 +5,7 @@ struct LibraryView: View {
     @Environment(\.theme) private var theme
 
     private var groups: [ShelfGroup] {
-        ShelfGroup.allCases.filter { g in store.entries.contains { $0.group == g } }
+        ShelfGroup.allCases.filter { g in store.entries.contains { store.group(for: $0) == g } }
     }
 
     var body: some View {
@@ -16,8 +16,8 @@ struct LibraryView: View {
                     EmptyShelf()
                 } else {
                     ForEach(groups, id: \.self) { group in
-                        Shelf(group: group,
-                              entries: store.entries.filter { $0.group == group })
+                        Shelf(group: group, store: store,
+                              entries: store.entries.filter { store.group(for: $0) == group })
                     }
                 }
             }
@@ -27,7 +27,7 @@ struct LibraryView: View {
     }
 
     private var header: some View {
-        let finished = store.entries.filter { $0.group == .finished }.count
+        let finished = store.entries.filter { store.group(for: $0) == .finished }.count
         return HStack(alignment: .top) {
             VStack(alignment: .leading, spacing: 4) {
                 Text("Library").font(Fonts.serif(30, weight: .medium)).foregroundStyle(theme.ink)
@@ -56,6 +56,7 @@ struct LibraryView: View {
 
 private struct Shelf: View {
     let group: ShelfGroup
+    let store: LibraryStore
     let entries: [LibraryEntry]
     @Environment(\.theme) private var theme
 
@@ -75,9 +76,18 @@ private struct Shelf: View {
                 HStack(alignment: .top, spacing: 16) {
                     ForEach(entries) { entry in
                         NavigationLink(value: entry.book) {
-                            CoverCard(entry: entry)
+                            CoverCard(entry: entry, store: store)
                         }
                         .buttonStyle(.plain)
+                        .contextMenu {
+                            let done = store.completedIDs.contains(entry.id)
+                            Button {
+                                store.toggleCompleted(entry.id)
+                            } label: {
+                                Label(done ? "Mark as Reading" : "Mark as Finished",
+                                      systemImage: done ? "book" : "checkmark.circle")
+                            }
+                        }
                     }
                 }
                 .padding(.horizontal, 22)
@@ -88,6 +98,7 @@ private struct Shelf: View {
 
 private struct CoverCard: View {
     let entry: LibraryEntry
+    let store: LibraryStore
     @Environment(\.theme) private var theme
 
     var body: some View {
@@ -100,7 +111,7 @@ private struct CoverCard: View {
                 .clipShape(RoundedRectangle(cornerRadius: 8))
                 .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(theme.rule, lineWidth: 1))
                 .overlay(alignment: .bottom) {
-                    if entry.group != .finished {
+                    if store.group(for: entry) != .finished {
                         GeometryReader { geo in
                             Rectangle().fill(theme.accent)
                                 .frame(width: geo.size.width * entry.progress, height: 4)
@@ -108,12 +119,21 @@ private struct CoverCard: View {
                         .frame(height: 4)
                     }
                 }
+                .overlay(alignment: .topTrailing) {
+                    if store.group(for: entry) == .finished {
+                        Image(systemName: "checkmark.circle.fill")
+                            .font(.system(size: 18))
+                            .foregroundStyle(theme.accent)
+                            .background(Circle().fill(theme.bg).padding(1))
+                            .padding(6)
+                    }
+                }
                 .shadow(color: .black.opacity(0.10), radius: 8, x: 0, y: 6)
 
             Text(entry.book.title)
                 .font(Fonts.serif(13.5)).foregroundStyle(theme.ink)
                 .lineLimit(2).multilineTextAlignment(.leading)
-            Text(entry.progressLabel)
+            Text(store.progressLabel(for: entry))
                 .font(Fonts.ui(11)).foregroundStyle(theme.secondary)
         }
         .frame(width: 118)

@@ -17,8 +17,8 @@ struct BlockView: View {
             paragraph(text)
         case .image(let src, let w, let h):
             illustration(src: src, w: w, h: h)
-        case .sceneBreak:
-            sceneBreak
+        case .sceneBreak(let label):
+            sceneBreakView(label)
         }
     }
 
@@ -75,13 +75,23 @@ struct BlockView: View {
 
     // MARK: Scene break
 
-    private var sceneBreak: some View {
-        Text("* * *")
-            .font(Fonts.body(15, settings.typeface))
-            .tracking(0.7 * 15)
-            .foregroundStyle(theme.secondary)
-            .frame(maxWidth: .infinity)
-            .padding(.top, 18).padding(.bottom, 22)
+    @ViewBuilder
+    private func sceneBreakView(_ label: String?) -> some View {
+        Group {
+            if let label, !label.isEmpty {   // e.g. "Part 1" — a labelled section divider
+                Text(label.uppercased())
+                    .font(Fonts.ui(12, weight: .semibold))
+                    .tracking(2)
+                    .foregroundStyle(theme.accent)
+            } else {
+                Text("* * *")
+                    .font(Fonts.body(15, settings.typeface))
+                    .tracking(0.7 * 15)
+                    .foregroundStyle(theme.secondary)
+            }
+        }
+        .frame(maxWidth: .infinity)
+        .padding(.top, 20).padding(.bottom, 22)
     }
 }
 

@@ -71,17 +71,19 @@ struct Chapter: Decodable, Identifiable {
 struct Book: Decodable, Identifiable, Hashable {
     let id: String
     let title: String
+    let author: String?
     let cover: String?
     let chapters: [Chapter]
 
     /// Directory inside the bundle that holds this book's images (set after load).
     var resourceDir: String = ""
 
-    private enum Keys: String, CodingKey { case id, title, cover, chapters }
+    private enum Keys: String, CodingKey { case id, title, author, cover, chapters }
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: Keys.self)
         id = try c.decode(String.self, forKey: .id)
         title = try c.decode(String.self, forKey: .title)
+        author = try? c.decode(String.self, forKey: .author)
         cover = try? c.decode(String.self, forKey: .cover)
         chapters = try c.decode([Chapter].self, forKey: .chapters)
     }
@@ -104,17 +106,13 @@ struct LibraryEntry: Identifiable, Hashable {
     let book: Book
     var author: String
     var progress: Double        // 0…1
+    var started: Bool           // a reading position has been saved
     var chapterLabel: String    // e.g. "Ch. 3"
-    var group: ShelfGroup
     var tint: (UInt32, UInt32)  // cover placeholder stripe pair
 
     var id: String { book.id }
     static func == (l: LibraryEntry, r: LibraryEntry) -> Bool { l.id == r.id }
     func hash(into h: inout Hasher) { h.combine(id) }
-
-    var progressLabel: String {
-        group == .finished ? "Finished" : "\(Int(progress * 100))% · \(chapterLabel)"
-    }
 }
 
 // MARK: - Loading

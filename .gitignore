@@ -53,6 +53,11 @@ node_modules/
 /parsed/
 /Vellum/Vellum/Resources/
 
+# ---- oh-my-claudecode state (written into whatever dir the shell is in) ----
+# Project skills under .omc/skills/ are meant to be committed.
+**/.omc/*
+!**/.omc/skills/
+
 # ---- Misc ----
 *.log
 .env

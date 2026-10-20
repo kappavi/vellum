@@ -3,12 +3,57 @@ import SwiftUI
 import UIKit
 #endif
 
-/// A computed page: either a slice of laid-out text or a full-page illustration.
+/// A whole chapter text-run laid out *once* into page-sized containers via a single
+/// TextKit layout (one container == one page). Pages are drawn straight from this
+/// layout, so measurement and rendering can never disagree — which fixes the bottom
+/// clipping, the uneven page fill, and the re-indented continuation lines (a paragraph
+/// spilling across a page boundary is no longer treated as a new paragraph).
+private final class RunLayout {
+    let manager = NSLayoutManager()
+    private let storage: NSTextStorage
+    private(set) var containers: [NSTextContainer] = []
+
+    init(_ attr: NSAttributedString, pageSize: CGSize) {
+        storage = NSTextStorage(attributedString: attr)
+        storage.addLayoutManager(manager)
+        var guardCount = 0
+        while guardCount < 5000 {
+            guardCount += 1
+            let c = NSTextContainer(size: pageSize)
+            c.lineFragmentPadding = 0
+            manager.addTextContainer(c)
+            let gr = manager.glyphRange(for: c)          // forces incremental layout
+            if gr.length == 0 && !containers.isEmpty {   // trailing empty container
+                manager.removeTextContainer(at: manager.textContainers.count - 1)
+                break
+            }
+            containers.append(c)
+            if NSMaxRange(gr) >= manager.numberOfGlyphs { break }
+        }
+        if containers.isEmpty {                          // empty-run safety
+            let c = NSTextContainer(size: pageSize); c.lineFragmentPadding = 0
+            manager.addTextContainer(c); containers.append(c)
+        }
+    }
+    var pageCount: Int { containers.count }
+
+    /// Character offset (into the run's text) of the first glyph on a given page.
+    func firstCharOffset(of containerIndex: Int) -> Int {
+        guard containerIndex < containers.count else { return 0 }
+        let gr = manager.glyphRange(for: containers[containerIndex])
+        return manager.characterRange(forGlyphRange: gr, actualGlyphRange: nil).location
+    }
+}
+
+/// One page: a single container of a chapter run, or a full-page illustration.
+/// `firstBlock` = index (within the chapter's blocks) of the block this page starts on,
+/// so we can persist/restore a content position that survives re-pagination.
 private struct PageItem: Identifiable {
     let id: Int
     let chapterIndex: Int
     let chapterTitle: String
-    enum Kind { case text(NSAttributedString); case image(src: String, w: Int, h: Int) }
+    let firstBlock: Int
+    enum Kind { case text(run: RunLayout, container: Int); case image(src: String, w: Int, h: Int) }
     let kind: Kind
 }
 
@@ -121,9 +166,9 @@ struct PagedReader: View {
     @ViewBuilder
     private func pageView(_ page: PageItem, inner: CGSize, topPad: CGFloat) -> some View {
         switch page.kind {
-        case .text(let attr):
+        case .text(let run, let containerIndex):
             VStack(spacing: 0) {
-                PageTextView(attributed: attr)
+                TextKitPageView(layout: run, containerIndex: containerIndex)
                     .frame(width: inner.width, height: inner.height)
                 Spacer(minLength: 0)
             }
@@ -175,7 +220,8 @@ struct PagedReader: View {
     }
     private func savePosition() {
         guard pages.indices.contains(index) else { return }
-        store.save(position: .init(chapterIndex: pages[index].chapterIndex, blockIndex: 0), for: book.id)
+        store.save(position: .init(chapterIndex: pages[index].chapterIndex,
+                                   blockIndex: pages[index].firstBlock), for: book.id)
     }
 
     // MARK: Pagination
@@ -189,60 +235,71 @@ struct PagedReader: View {
         guard key != builtFor, inner.width > 1, inner.height > 1 else { return }
         builtFor = key
 
-        let restoreChapter = pages.indices.contains(index) ? pages[index].chapterIndex
-            : store.position(for: book.id).chapterIndex
+        // Preserve the current reading position across the rebuild (e.g. font change),
+        // or fall back to the persisted position on first load.
+        let target: ReadingPosition = pages.indices.contains(index)
+            ? .init(chapterIndex: pages[index].chapterIndex, blockIndex: pages[index].firstBlock)
+            : store.position(for: book.id)
+
         var result: [PageItem] = []
         var pid = 0
 
         for (ci, chapter) in book.chapters.enumerated() {
             let run = NSMutableAttributedString()
+            var starts: [(offset: Int, block: Int)] = []   // content-block char offsets in this run
             func flush() {
-                guard run.length > 0 else { return }
-                for range in Self.paginate(run, size: inner) {
+                guard run.length > 0 else { starts = []; return }
+                let layout = RunLayout(run, pageSize: inner)
+                for c in 0..<layout.pageCount {
+                    let fb = Self.block(at: layout.firstCharOffset(of: c), in: starts)
                     result.append(PageItem(id: pid, chapterIndex: ci, chapterTitle: chapter.title,
-                                           kind: .text(run.attributedSubstring(from: range))))
+                                           firstBlock: fb, kind: .text(run: layout, container: c)))
                     pid += 1
                 }
-                run.setAttributedString(NSAttributedString())
+                run.setAttributedString(NSAttributedString()); starts = []
             }
             run.append(headingAttr(chapter))
-            for block in chapter.blocks {
+            var fresh = true   // first paragraph after a heading/scene-break/image: no indent
+            for (bi, block) in chapter.blocks.enumerated() {
                 switch block {
-                case .paragraph(let t): run.append(paragraphAttr(t))
-                case .sceneBreak:       run.append(sceneBreakAttr())
+                case .paragraph(let t):
+                    starts.append((run.length, bi))
+                    run.append(paragraphAttr(t, indent: !fresh)); fresh = false
+                case .sceneBreak(let label):
+                    starts.append((run.length, bi))
+                    run.append(sceneBreakAttr(label)); fresh = true
                 case .image(let src, let w, let h):
                     flush()
                     result.append(PageItem(id: pid, chapterIndex: ci, chapterTitle: chapter.title,
-                                           kind: .image(src: src, w: w, h: h)))
+                                           firstBlock: bi, kind: .image(src: src, w: w, h: h)))
                     pid += 1
+                    fresh = true
                 }
             }
             flush()
         }
 
         pages = result
-        index = result.firstIndex { $0.chapterIndex == restoreChapter } ?? 0
+        index = Self.pageIndex(in: result, for: target)
     }
 
-    /// Split an attributed string into page-sized character ranges using TextKit.
-    private static func paginate(_ attr: NSAttributedString, size: CGSize) -> [NSRange] {
-        let storage = NSTextStorage(attributedString: attr)
-        let layout = NSLayoutManager()
-        storage.addLayoutManager(layout)
-        var ranges: [NSRange] = []
-        var guardCount = 0
-        while ranges.reduce(0, { $0 + $1.length }) < attr.length && guardCount < 5000 {
-            guardCount += 1
-            let container = NSTextContainer(size: size)
-            container.lineFragmentPadding = 0
-            layout.addTextContainer(container)
-            let glyphRange = layout.glyphRange(for: container)
-            if glyphRange.length == 0 { break }
-            let charRange = layout.characterRange(forGlyphRange: glyphRange, actualGlyphRange: nil)
-            ranges.append(charRange)
-            if NSMaxRange(charRange) >= attr.length { break }
+    /// Block whose text begins at or before `offset` — the page's first block.
+    private static func block(at offset: Int, in starts: [(offset: Int, block: Int)]) -> Int {
+        var result = starts.first?.block ?? 0
+        for s in starts where s.offset <= offset { result = s.block }
+        return result
+    }
+
+    /// Best page for a saved position: the last page in that chapter whose first block
+    /// is ≤ the saved block (the page that contains it). Falls back to the chapter start.
+    private static func pageIndex(in pages: [PageItem], for pos: ReadingPosition) -> Int {
+        var chapterFirst: Int? = nil
+        var best: Int? = nil
+        for (i, p) in pages.enumerated() where p.chapterIndex == pos.chapterIndex {
+            if chapterFirst == nil { chapterFirst = i }
+            if p.firstBlock <= pos.blockIndex { best = i }
         }
-        return ranges
+        return best ?? chapterFirst ?? 0
     }
 
     // MARK: Attributed-string builders
@@ -253,12 +310,12 @@ struct PagedReader: View {
         return base
     }
 
-    private func paragraphAttr(_ text: String) -> NSAttributedString {
+    private func paragraphAttr(_ text: String, indent: Bool) -> NSAttributedString {
         let size = CGFloat(settings.fontSize)
         let style = NSMutableParagraphStyle()
         style.lineSpacing = size * 0.5
         style.paragraphSpacing = size * 0.5
-        style.firstLineHeadIndent = size * 1.3
+        style.firstLineHeadIndent = indent ? size * 1.3 : 0
         style.alignment = .natural
         return NSAttributedString(string: text + "\n", attributes: [
             .font: uiFont(size, serif: settings.typeface == .serif),
@@ -267,10 +324,17 @@ struct PagedReader: View {
         ])
     }
 
-    private func sceneBreakAttr() -> NSAttributedString {
+    private func sceneBreakAttr(_ label: String?) -> NSAttributedString {
         let style = NSMutableParagraphStyle()
         style.alignment = .center
-        style.paragraphSpacing = 18; style.paragraphSpacingBefore = 14
+        style.paragraphSpacing = 20; style.paragraphSpacingBefore = 16
+        if let label, !label.isEmpty {          // e.g. "Part 1" — labelled section divider
+            return NSAttributedString(string: label.uppercased() + "\n", attributes: [
+                .font: uiFont(12, weight: .semibold, serif: false),
+                .foregroundColor: UIColor(theme.accent),
+                .kern: 2, .paragraphStyle: style,
+            ])
+        }
         return NSAttributedString(string: "* * *\n", attributes: [
             .font: uiFont(15, serif: settings.typeface == .serif),
             .foregroundColor: UIColor(theme.secondary),
@@ -296,25 +360,42 @@ struct PagedReader: View {
 }
 
 #if canImport(UIKit)
-/// Non-scrolling text view that renders exactly the slice it's given (matches pagination).
-private struct PageTextView: UIViewRepresentable {
-    let attributed: NSAttributedString
-    func makeUIView(context: Context) -> UITextView {
-        let tv = UITextView()
-        tv.isEditable = false
-        tv.isScrollEnabled = true            // scroll layout path renders reliably in SwiftUI…
-        tv.isUserInteractionEnabled = false  // …but let swipes/taps fall through to our pager
-        tv.isSelectable = false
-        tv.backgroundColor = .clear
-        tv.textContainerInset = .zero
-        tv.textContainer.lineFragmentPadding = 0
-        tv.contentInsetAdjustmentBehavior = .never
-        tv.attributedText = attributed
-        return tv
+/// Draws one page straight from the chapter's shared TextKit layout, so what's drawn
+/// is exactly what pagination measured (no clipping, no re-wrapping, no re-indent).
+private struct TextKitPageView: UIViewRepresentable {
+    let layout: RunLayout
+    let containerIndex: Int
+    func makeUIView(context: Context) -> PageDrawView { PageDrawView() }
+    func updateUIView(_ v: PageDrawView, context: Context) {
+        v.configure(layout: layout, containerIndex: containerIndex)
     }
-    func updateUIView(_ tv: UITextView, context: Context) {
-        tv.attributedText = attributed
-        tv.setContentOffset(.zero, animated: false)
+}
+
+private final class PageDrawView: UIView {
+    private var layout: RunLayout?
+    private var containerIndex = 0
+
+    override init(frame: CGRect) { super.init(frame: frame); commonInit() }
+    required init?(coder: NSCoder) { super.init(coder: coder); commonInit() }
+    private func commonInit() {
+        backgroundColor = .clear
+        isOpaque = false
+        contentMode = .topLeft        // redraw (not stretch) on bounds change
+    }
+
+    func configure(layout: RunLayout, containerIndex: Int) {
+        self.layout = layout
+        self.containerIndex = containerIndex
+        setNeedsDisplay()
+    }
+
+    override func draw(_ rect: CGRect) {
+        guard let layout, containerIndex < layout.containers.count else { return }
+        let container = layout.containers[containerIndex]
+        let glyphs = layout.manager.glyphRange(for: container)
+        // Each container lays out from its own top-left, so draw at the view origin.
+        layout.manager.drawBackground(forGlyphRange: glyphs, at: .zero)
+        layout.manager.drawGlyphs(forGlyphRange: glyphs, at: .zero)
     }
 }
 #endif

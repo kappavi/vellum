@@ -71,8 +71,32 @@ struct ReadingPosition: Codable, Equatable {
 @Observable
 final class LibraryStore {
     var entries: [LibraryEntry] = []
+    /// Books the user has manually marked finished (a book can read as "done" well
+    /// before 100% — afterwords, short stories, etc.). Persisted.
+    var completedIDs: Set<String> = []
 
     private let d = UserDefaults.standard
+
+    init() {
+        if let saved = d.array(forKey: "completedIDs") as? [String] {
+            completedIDs = Set(saved)
+        }
+    }
+
+    func toggleCompleted(_ id: String) {
+        if completedIDs.contains(id) { completedIDs.remove(id) } else { completedIDs.insert(id) }
+        d.set(Array(completedIDs), forKey: "completedIDs")
+    }
+
+    /// Shelf a book belongs to: manually-finished OR ≥100% → Finished; opened → Reading; else Up next.
+    func group(for entry: LibraryEntry) -> ShelfGroup {
+        if completedIDs.contains(entry.id) || entry.progress >= 1 { return .finished }
+        return entry.started ? .reading : .upNext
+    }
+
+    func progressLabel(for entry: LibraryEntry) -> String {
+        group(for: entry) == .finished ? "Finished" : "\(Int(entry.progress * 100))% · \(entry.chapterLabel)"
+    }
 
     func position(for bookID: String) -> ReadingPosition {
         guard let data = d.data(forKey: "pos.\(bookID)"),
@@ -81,9 +105,39 @@ final class LibraryStore {
         return pos
     }
 
+    func hasPosition(for bookID: String) -> Bool {
+        d.object(forKey: "pos.\(bookID)") != nil
+    }
+
+    /// Persist the position and update the book's entry live, so the shelf is current
+    /// as soon as the reader is dismissed (not just after a relaunch).
     func save(position: ReadingPosition, for bookID: String) {
         if let data = try? JSONEncoder().encode(position) {
             d.set(data, forKey: "pos.\(bookID)")
         }
+        guard let i = entries.firstIndex(where: { $0.id == bookID }) else { return }
+        var entry = entries[i]
+        apply(position, started: true, to: &entry)
+        if entry.progress != entries[i].progress || !entries[i].started {
+            entries[i] = entry
+        }
+    }
+
+    /// Set an entry's progress + chapter label from a reading position.
+    func apply(_ pos: ReadingPosition, started: Bool, to entry: inout LibraryEntry) {
+        entry.progress = Self.progress(of: pos, in: entry.book)
+        entry.started = started
+        entry.chapterLabel = "Ch. \(pos.chapterIndex + 1)"
+    }
+
+    /// Fraction read: whole chapters before the position, plus the share of the current
+    /// chapter's blocks — so progress moves within the first chapter too.
+    static func progress(of pos: ReadingPosition, in book: Book) -> Double {
+        let chapters = book.chapters.count
+        guard chapters > 0 else { return 0 }
+        let ci = min(max(pos.chapterIndex, 0), chapters - 1)
+        let blocks = book.chapters[ci].blocks.count
+        let within = blocks > 0 ? Double(min(max(pos.blockIndex, 0), blocks)) / Double(blocks) : 0
+        return (Double(ci) + within) / Double(chapters)
     }
 }

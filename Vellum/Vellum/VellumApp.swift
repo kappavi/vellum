@@ -51,20 +51,15 @@ struct RootView: View {
             (0xB98A6E, 0xAC7C60), (0x8C9A82, 0x7E8C74), (0x8590A6, 0x788399),
             (0xC0A06A, 0xB3935E), (0x9C7E8E, 0x8E7080), (0x86838C, 0x797680),
         ]
-        let authors: [String: String] = ["cote-year-2-volume-9": "Syougo Kinugasa"]
-
         store.entries = BookLoader.loadBundled().enumerated().map { i, book in
-            let pos = store.position(for: book.id)
-            let chapters = max(book.chapters.count, 1)
-            let progress = Double(pos.chapterIndex) / Double(chapters)
-            let chapterLabel = "Ch. \(pos.chapterIndex + 1)"
-            return LibraryEntry(
+            var entry = LibraryEntry(
                 book: book,
-                author: authors[book.id] ?? "Unknown",
-                progress: progress,
-                chapterLabel: chapterLabel,
-                group: progress >= 1 ? .finished : (pos.chapterIndex > 0 ? .reading : .upNext),
+                author: book.author ?? "Unknown",
+                progress: 0, started: false, chapterLabel: "",
                 tint: tints[i % tints.count])
+            store.apply(store.position(for: book.id), started: store.hasPosition(for: book.id),
+                        to: &entry)
+            return entry
         }
     }
 }
